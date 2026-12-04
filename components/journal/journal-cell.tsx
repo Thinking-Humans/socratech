@@ -41,6 +41,7 @@ import { MarimoWarning } from "@/components/journal/marimo-warning";
 import { bindingForAction, eventBinding } from "@/src/core";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
+import { useHosted } from "@/components/hosted";
 
 const ROLE_LABEL: Record<JournalCellRole, string> = {
 	reflection: "Markdown",
@@ -326,10 +327,13 @@ export function JournalCellView({
 
 	const isCode = cell.role === "code";
 	const isAgent = cell.role === "agent";
-	/** Markdown-type cells take image / video embeds. */
-	const takesMedia = !isCode && !isAgent;
-	const canRun = (isCode && runnableLang(cell.lang) !== null) || isAgent;
-	const draftRunnable = (isCode && runnableLang(lang) !== null) || isAgent;
+	/** Markdown-type and agent cells take image / video embeds (an agent
+	 *  cell's images ride its request to the model). */
+	const takesMedia = !isCode;
+	// Hosted (owner, 2026-12-04): code cells are kept and shown, not run.
+	const hosted = useHosted();
+	const canRun = (isCode && !hosted && runnableLang(cell.lang) !== null) || isAgent;
+	const draftRunnable = (isCode && !hosted && runnableLang(lang) !== null) || isAgent;
 
 	/**
 	 * Save the draft (minus `/ask` lines), leave edit mode, then — in order —
@@ -799,7 +803,7 @@ export function JournalCellView({
 					<MessageResponse>{renderedOutput}</MessageResponse>
 				</div>
 			)}
-			<MarimoWarning journalId={journalId} cell={cell} />
+			{!hosted && <MarimoWarning journalId={journalId} cell={cell} />}
 			{asking && (
 				<div className="mt-2 rounded-md border border-dashed border-primary/40 px-3 py-2 text-sm" data-testid="journal-cell-asking">
 					<div className="mb-1 flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">

@@ -5,6 +5,7 @@ import type { JobRecord } from "../../core/contracts.ts";
 import type { JobStore } from "../../core/ports.ts";
 import { checkLearnerImage } from "./learner-image.ts";
 import { resolveSourcePath } from "./fs-shared.ts";
+import { isHosted } from "../../core/hosted.ts";
 
 /**
  * Async sub-agent job tools (vision §2.5; W2/W6 kinds + the pi-model
@@ -140,7 +141,7 @@ const PDF_DESCRIPTION =
  * existing user-toggle filtering still applies outside this registry.
  */
 export function jobTools(ctx: JobToolContext): Record<string, AgentTool<any>> {
-	return {
+	const tools: Record<string, AgentTool<any>> = {
 		research: {
 			name: "research",
 			label: "research",
@@ -183,6 +184,10 @@ export function jobTools(ctx: JobToolContext): Record<string, AgentTool<any>> {
 			}),
 		},
 	};
+	// Hosted (owner, 2026-12-04): Labs-only; the demo builder's headless
+	// browser check is not in the web image.
+	if (isHosted(process.env)) delete tools.demo;
+	return tools;
 }
 
 export type ResearchInput = Static<typeof researchInputSchema>;

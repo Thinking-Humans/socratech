@@ -14,7 +14,7 @@ import { cn, formatWhen } from "@/lib/utils";
 import { YouTubeUploadDialog } from "@/components/journal/youtube-upload";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 
-type View = NotebookVideoState & { stale: boolean; setup: { claude: boolean; skills: boolean; kokoro: boolean; ffmpeg: boolean } };
+type View = NotebookVideoState & { stale: boolean; setup: { claude: boolean; skills: boolean; kokoro: boolean; ffmpeg: boolean; captions: boolean } };
 
 async function call(url: string, method = "GET", body?: unknown): Promise<View> {
 	const res = await fetch(url, { method, cache: "no-store", ...(body !== undefined ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
@@ -146,6 +146,16 @@ export function NotebookVideoPanel({ journalId, title }: { journalId: string; ti
 				/>
 			)}
 			{hasVideo && view.summary && !running && <p className="mt-2 text-xs text-muted-foreground">{view.summary.split("\n")[0]}</p>}
+			{hasVideo && view.issues?.length && !running ? (
+				<details className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+					<summary className="cursor-pointer">The quality check still found {view.issues.length} problem{view.issues.length === 1 ? "" : "s"}. Ask for a fix or regenerate.</summary>
+					<ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
+						{view.issues.map((i) => (
+							<li key={i}>{i}</li>
+						))}
+					</ul>
+				</details>
+			) : null}
 			{hasVideo && view.youtube && !running && (
 				<p className="mt-1 text-xs text-muted-foreground">
 					Uploaded to YouTube {formatWhen(view.youtube.at)} ({view.youtube.privacy}):{" "}

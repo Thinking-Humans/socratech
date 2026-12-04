@@ -30,6 +30,8 @@ export interface NotebookVideoState {
 	log: string[];
 	/** The running agent's process-group id (cancel / orphan cleanup). */
 	pid?: number;
+	/** Quality-gate problems still present in the current video after the repair pass. */
+	issues?: string[];
 	/** The current video's YouTube upload, if the learner uploaded it. */
 	youtube?: { id: string; url: string; privacy: string; at: string };
 }
@@ -72,6 +74,16 @@ You run headless inside the Socratech app: nobody is watching and nobody can ans
   generation, cloud render or anything paid (the credit limit is 0).
 - Follow the \`notebook-video\` skill: it is the learner's taste and workflow. On style it wins over other skills.
 - The deliverable is \`renders/notebook.mp4\` in this directory. Render with \`--quality delivery\`.
+- Maths: load KaTeX from \`assets/katex/\` (\`katex.min.css\` + \`katex.min.js\`, fonts beside them) when that folder
+  exists, never a CDN, and ALWAYS render with \`output: "html"\` (\`katex.renderToString(tex, { output: "html", throwOnError: false })\`).
+  The default HTML+MathML output shows every formula twice when the CSS does not reach a sub-composition.
+- Captions need word timings from \`npx --yes hyperframes transcribe assets/vo/<scene>.wav --json\`. If it fails,
+  burn NO captions. Never estimate caption timing from word length.
+- \`hyperframes check\` warnings are defects, not noise: fix every warning (overflow, unread lines, empty first frame).
+  Never explain one away. The app re-runs \`check\` after you finish and sends you back to fix what is left.
+- When you look at snapshots, look for: duplicated or garbled glyphs, text cut off at the frame edge, labels
+  overlapping lines or each other, a diagram filling less than half the frame, an empty stage (title only) for
+  more than a second. Fix each before rendering.
 - Work only inside this directory.
 - Bash runs ONLY these commands (anything else is refused — that does not mean Bash is unavailable):
   \`npx --yes hyperframes …\`, \`npx hyperframes …\`, \`ffprobe …\`, \`ffmpeg …\`, \`ls …\`, \`mkdir …\`.
@@ -81,6 +93,51 @@ export function notebookVideoPrompt(kind: "generate" | "update"): string {
 	return kind === "update"
 		? "The video project in this directory already exists (script.md, assets, composition, renders/notebook.mp4). notebook.md is the notebook as it is now. Read request.md: it is what the learner wants changed. Revise the project to do exactly that, keep everything else, and re-render renders/notebook.mp4. Use the notebook-video skill."
 		: "Make the notebook video for notebook.md, following the notebook-video skill, and render it to renders/notebook.mp4.";
+}
+
+// ─── the quality gate (the server's own check after the agent finishes) ──────
+
+type CheckFinding = { code?: string; severity?: string; message?: string; time?: number; selector?: string };
+
+function findings(x: unknown, out: CheckFinding[] = []): CheckFinding[] {
+	if (Array.isArray(x)) for (const v of x) findings(v, out);
+	else if (x && typeof x === "object") {
+		const o = x as Record<string, unknown>;
+		if (typeof o.code === "string" && typeof o.severity === "string") out.push(o as CheckFinding);
+		for (const v of Object.values(o)) findings(v, out);
+	}
+	return out;
+}
+
+/** Blocking problems in a \`hyperframes check --json\` report: every error and warning,
+ *  grouped by code (info is ignored). Empty = the video passes. */
+export function videoGateIssues(report: unknown): string[] {
+	const groups = new Map<string, CheckFinding[]>();
+	for (const f of findings(report)) {
+		if (f.severity !== "error" && f.severity !== "warning") continue;
+		const key = `${f.severity}:${f.code}`;
+		groups.set(key, [...(groups.get(key) ?? []), f]);
+	}
+	const issues = [...groups.entries()].map(([key, fs]) => {
+		const f = fs[0]!;
+		const at = [...new Set(fs.map((x) => x.time).filter((t): t is number => typeof t === "number"))].slice(0, 6).map((t) => `${t}s`);
+		const where = [at.length ? `at ${at.join(", ")}` : "", f.selector ? `e.g. \`${f.selector}\`` : ""].filter(Boolean).join(" ");
+		const msg = (f.message ?? "").replace(/\s+/g, " ").slice(0, 240);
+		return `${key.replace(":", " ")} ×${fs.length}${where ? ` (${where})` : ""}: ${msg}`;
+	});
+	const r = report as { ok?: unknown } | null;
+	if (!issues.length && r && r.ok === false) issues.push("hyperframes check reported ok: false");
+	return issues;
+}
+
+/** request.md for the repair pass: what the gate found. */
+export function videoRepairRequest(issues: string[]): string {
+	return [
+		"The app ran `npx --yes hyperframes check --json` on the finished video and it found these problems.",
+		"Fix every one (find the cause in the composition, do not explain it away), snapshot the affected times and look at them, then re-render renders/notebook.mp4.",
+		"",
+		...issues.map((i) => `- ${i}`),
+	].join("\n");
 }
 
 /** One progress line from a Claude Code stream-json event, or null. */

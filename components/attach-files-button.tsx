@@ -7,6 +7,7 @@ import { directoryReferencePath, quoteFilePath } from "@/src/core";
 import { Hint } from "@/components/ui/hint";
 import { INSERT_FILE_PATHS_EVENT } from "@/components/path-input";
 import { BROWSER_NOTICE } from "@/components/file-path-drop-zone";
+import { canUploadAttachments, uploadAttachmentFiles, uploadAttachmentFolder } from "@/components/hosted";
 import { InteractionLayerOwner, useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "./interaction-layers";
 import { INTERACTION_LAYER_Z_BASE } from "./host-dialog";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -48,6 +49,10 @@ const noSubscribe = () => () => {};
 function useDesktopPaths(): boolean {
 	return useSyncExternalStore(noSubscribe, () => Boolean(window.lh?.getPathForFile), () => false);
 }
+/** Browser/hosted (owner, 2026-12-04): no local paths, so files upload. */
+function useUploads(): boolean {
+	return useSyncExternalStore(noSubscribe, canUploadAttachments, () => false);
+}
 
 /** The choice menu owns Escape with the same layer law as MenuShell, while
  * retaining its paperclip/composer-specific geometry. Mount separately so a
@@ -85,6 +90,10 @@ export function AttachFilesButton({ editorRef }: { editorRef: React.RefObject<HT
 	const controller = useOptionalInteractionLayers();
 	const pickerRef = useRef<HTMLInputElement>(null);
 	const desktop = useDesktopPaths();
+	const uploads = useUploads();
+	const available = desktop || uploads;
+	const folderPickerRef = useRef<HTMLInputElement>(null);
+	const [uploading, setUploading] = useState(false);
 	const buttonRef = useRef<HTMLButtonElement>(null);
 	const popupRef = useRef<HTMLDivElement>(null);
 	const choosingFolder = useRef(false);
@@ -130,7 +139,7 @@ export function AttachFilesButton({ editorRef }: { editorRef: React.RefObject<HT
 		const choose = window.lh?.chooseAttachmentFolder;
 		setOpen(false);
 		setNotice("");
-		if (!choose) { setNotice(BROWSER_NOTICE); return; }
+		if (!choose) { if (uploads) folderPickerRef.current?.click(); else setNotice(BROWSER_NOTICE); return; }
 		choosingFolder.current = true;
 		try {
 			const chosen = await choose();
@@ -139,6 +148,18 @@ export function AttachFilesButton({ editorRef }: { editorRef: React.RefObject<HT
 			if (editor?.isConnected && editor === editorRef.current) editor.dispatchEvent(new CustomEvent(INSERT_FILE_PATHS_EVENT, { detail: [path] }));
 		} catch { setNotice("Could not choose a folder. Try again."); }
 		finally { choosingFolder.current = false; }
+	};
+	const insertUploaded = async (upload: () => Promise<{ paths: string[]; errors: string[] }>) => {
+		const editor = editorRef.current;
+		setUploading(true);
+		setNotice("Uploading…");
+		try {
+			const { paths, errors } = await upload();
+			if (paths.length > 0 && editor?.isConnected && editor === editorRef.current) editor.dispatchEvent(new CustomEvent(INSERT_FILE_PATHS_EVENT, { detail: paths }));
+			setNotice(errors.length ? `Some files did not upload. ${errors.slice(0, 3).join("; ")}` : "");
+		} catch (err) {
+			setNotice(`Upload failed: ${err instanceof Error ? err.message : String(err)}`);
+		} finally { setUploading(false); }
 	};
 	return (
 		<div className="relative shrink-0"
@@ -151,21 +172,39 @@ export function AttachFilesButton({ editorRef }: { editorRef: React.RefObject<HT
 				data-testid="attach-files-input"
 				onChange={(e) => {
 					const resolve = window.lh?.getPathForFile;
-					const { paths } = resolve ? pathsForFiles(Array.from(e.currentTarget.files ?? []), resolve) : { paths: [] };
-					if (paths.length > 0) editorRef.current?.dispatchEvent(new CustomEvent(INSERT_FILE_PATHS_EVENT, { detail: paths }));
+					const files = Array.from(e.currentTarget.files ?? []);
 					e.currentTarget.value = ""; // allow re-picking the same file
+					if (!resolve) { if (uploads) void insertUploaded(() => uploadAttachmentFiles(files)); return; }
+					const { paths } = pathsForFiles(files, resolve);
+					if (paths.length > 0) editorRef.current?.dispatchEvent(new CustomEvent(INSERT_FILE_PATHS_EVENT, { detail: paths }));
 				}}
 			/>
-			<Hint label={desktop ? "Attach files or a folder" : BROWSER_NOTICE}>
+			{uploads && <input
+				ref={folderPickerRef}
+				type="file"
+				hidden
+				data-testid="attach-folder-input"
+				{...{ webkitdirectory: "", directory: "" }}
+				onChange={(e) => {
+					const files = Array.from(e.currentTarget.files ?? []);
+					e.currentTarget.value = "";
+					if (files.length === 0) return;
+					void insertUploaded(async () => {
+						const { path, errors } = await uploadAttachmentFolder(files);
+						return { paths: path ? [path] : [], errors };
+					});
+				}}
+			/>}
+			<Hint label={uploading ? "Uploading…" : uploads ? "Upload files or a folder" : desktop ? "Attach files or a folder" : BROWSER_NOTICE}>
 				<button
 					ref={buttonRef}
 					type="button"
 					aria-label="Attach files"
-					aria-disabled={!desktop}
+					aria-disabled={!available || uploading}
 					aria-haspopup="menu"
 					aria-expanded={open}
 					data-testid="attach-files"
-					onClick={() => { if (desktop) { setNotice(""); setOpen(!open); } }}
+					onClick={() => { if (available && !uploading) { setNotice(""); setOpen(!open); } }}
 					className="flex size-10 shrink-0 items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
 				>
 					<PaperclipIcon className="size-4" />

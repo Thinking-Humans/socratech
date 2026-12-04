@@ -38,6 +38,8 @@ import { deriveStandings, effectiveJudgments, standingOf, type IdeaStanding } fr
 import { settleGraphLayout } from "../core/layout-settle.ts";
 import { stores } from "./stores.ts";
 import { clipPage } from "./web-clip.ts";
+import { clipSelection, deleteAnnotation, notebookChoices, pageAnnotations } from "./annotations.ts";
+import { ANNOTATION_STYLES } from "../core/selection-clip.ts";
 
 /** The provenance source every Claude-made write carries (a notes-style
  *  source id: the snapshot resolves it to SOURCE_LABEL). */
@@ -308,6 +310,84 @@ export function createGymMcpServer(deps: GymMcpDeps = stores): McpServer {
 					JSON.stringify({ id: journal.id, title: journal.title, path: `/notebook/${journal.id}`, cells: journal.cells.length, exercises }) +
 						`\nAdded notebook "${journal.title}" (${journal.cells.length} cells). ${note}`,
 				);
+			} catch (err) {
+				return refuse(err instanceof Error ? err.message : String(err));
+			}
+		},
+	);
+
+	// Selection clips + page annotations (owner, 2026-12-04): the Chrome
+	// extension's highlight/underline/note/clip/explain. JSON on the first
+	// line, a human sentence after it (same shape as import_page_as_notebook).
+	server.registerTool(
+		"list_notebooks",
+		{
+			description: "The learner's notebooks, newest activity first, and the one they last opened (the default clip target).",
+			inputSchema: {},
+		},
+		async () => {
+			const choices = notebookChoices();
+			return text(`${JSON.stringify(choices)}\n${choices.notebooks.length} notebooks.`);
+		},
+	);
+
+	server.registerTool(
+		"clip_selection",
+		{
+			description:
+				"Add a passage the learner selected on a web page to a notebook: the quote, their note and the source link " +
+				"become one cell. By default it goes to the notebook they last opened. With explain, an agent cell asking " +
+				"for an explanation follows, and opening the returned path runs it and the Labs visualizer. The passage " +
+				"is also kept as a page annotation so it is redrawn when the page is visited again.",
+			inputSchema: {
+				url: z.string().url().describe("The page's address (http or https)."),
+				title: z.string().optional().describe("The page title."),
+				quote: z.string().min(1).describe("The selected text, exactly as on the page."),
+				prefix: z.string().max(256).optional().describe("Up to 32 characters of page text right before the quote."),
+				suffix: z.string().max(256).optional().describe("Up to 32 characters of page text right after the quote."),
+				note: z.string().optional().describe("The learner's note or question about the passage."),
+				style: z.enum(ANNOTATION_STYLES).optional().describe("How the page shows it. Default highlight."),
+				notebookId: z.string().optional().describe("Target notebook. Default: the last-opened one."),
+				newNotebookTitle: z.string().optional().describe("Start a new notebook with this title instead."),
+				explain: z.boolean().optional().describe("Also add an agent cell and visualize the passage."),
+				keep: z.boolean().optional().describe("Keep it as a page annotation (default true)."),
+			},
+		},
+		async (input) => {
+			try {
+				const result = clipSelection(input);
+				return text(`${JSON.stringify(result)}\nAdded to "${result.notebook.title}".`);
+			} catch (err) {
+				return refuse(err instanceof Error ? err.message : String(err));
+			}
+		},
+	);
+
+	server.registerTool(
+		"page_annotations",
+		{
+			description: "The highlights and notes kept for a web page, to redraw them.",
+			inputSchema: { url: z.string().url().describe("The page's address.") },
+		},
+		async ({ url }) => {
+			try {
+				const annotations = pageAnnotations(url);
+				return text(`${JSON.stringify({ annotations })}\n${annotations.length} annotations.`);
+			} catch (err) {
+				return refuse(err instanceof Error ? err.message : String(err));
+			}
+		},
+	);
+
+	server.registerTool(
+		"delete_annotation",
+		{
+			description: "Remove a kept page annotation (its notebook cell stays).",
+			inputSchema: { url: z.string().url(), id: z.string().min(1) },
+		},
+		async ({ url, id }) => {
+			try {
+				return deleteAnnotation(url, id) ? text(`${JSON.stringify({ ok: true })}\nRemoved.`) : refuse(`No annotation [${id}] on this page.`);
 			} catch (err) {
 				return refuse(err instanceof Error ? err.message : String(err));
 			}

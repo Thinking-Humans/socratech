@@ -94,6 +94,8 @@ export const journalApi = {
 	get: async (id: string) => (await call<One>(`${base}/${id}`)).journal,
 	create: async (init: { title: string; chatId?: string }) => (await call<One>(base, "POST", init)).journal,
 	/** Launch a notebook from the graph (Teach / Practice) → it + the agent cell to run. */
+	/** The Chrome extension's default clip target (owner, 2026-12-04). */
+	markOpened: async (id: string) => call<{ ok: true }>(`${base}/${id}/opened`, "POST"),
 	launchFromGraph: async (init: { mode: "teach" | "practice"; topic: string; propositions: { id: string; name: string; statement: string }[] }) =>
 		call<{ journal: Journal; runCellId?: string }>(`${base}/from-graph`, "POST", init),
 	patchMeta: async (id: string, patch: JournalMetaPatch) => (await call<One>(`${base}/${id}`, "PATCH", patch)).journal,

@@ -6,7 +6,7 @@
  *   DELETE → forget the connection (keeps the client)
  */
 import { JournalError } from "@/src/core";
-import { asBody, disconnectYouTube, journalRoute, setYouTubeClient, youtubeAuthUrl, youtubeStatus } from "@/src/server";
+import { asBody, disconnectYouTube, journalRoute, publicRequestOrigin, setYouTubeClient, youtubeAuthUrl, youtubeStatus } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -27,8 +27,10 @@ export async function POST(req: Request) {
 	return journalRoute(async () => {
 		const { action } = asBody(await req.json());
 		if (action !== "connect") throw new JournalError('Expected action: "connect"', "invalid");
-		// The loopback origin the app is served on: Google's Desktop clients accept any port.
-		return Response.json({ url: youtubeAuthUrl(new URL(req.url).origin) });
+		// Desktop/web: the loopback origin the app is served on (Google's Desktop
+		// clients accept any port). Hosted: the public origin (a Web client
+		// with https://<host>/youtube/callback registered).
+		return Response.json({ url: youtubeAuthUrl(publicRequestOrigin(req) ?? new URL(req.url).origin) });
 	});
 }
 

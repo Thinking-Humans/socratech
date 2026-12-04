@@ -29,6 +29,7 @@ import { PATHS } from "../../config.ts";
 import { KERNEL_PHASE, KERNEL_READY, type Accelerator } from "../core/accelerators.ts";
 import type { RunnableLang } from "../core/journal-code.ts";
 import { localSpec, openTransport, type KernelInfo, type KernelSpec } from "./accelerators.ts";
+import { assertHostedAllows } from "../core/hosted.ts";
 
 export interface RunResult {
 	/** stdout, then stderr, then any status note ("[exit code 1]"). */
@@ -451,6 +452,7 @@ function armIdleStop(journalId: string, s: Session): void {
 
 /** Run one cell's code in its journal's session. Serialized per journal. */
 export function runCode(journalId: string, lang: RunnableLang, code: string, opts: RunOptions = {}): Promise<RunResult> {
+	assertHostedAllows("code", process.env);
 	const acc = opts.accelerator ?? null;
 	const s = session(journalId, acc);
 	const job = s.queue.then(async (): Promise<RunResult> => {
@@ -528,6 +530,7 @@ export function kernelStatus(journalId: string): KernelStatus {
 
 /** Connect ahead of the first run (cloud machines take a while). */
 export function connectKernel(journalId: string, accelerator: Accelerator | null): KernelStatus {
+	assertHostedAllows("code", process.env);
 	const s = session(journalId, accelerator);
 	void kernelFor(journalId, s)
 		.then(() => {

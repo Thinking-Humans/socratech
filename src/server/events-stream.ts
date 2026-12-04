@@ -26,6 +26,14 @@
  */
 import { subscribe, type ServerEvent } from "../core/events.ts";
 
+interface LhEventsGlobal { __lhOpenEventStreams?: number }
+const streams = globalThis as typeof globalThis & LhEventsGlobal;
+
+/** Open windows right now (hosted idle stop: zero means nobody is looking). */
+export function openEventStreams(): number {
+	return streams.__lhOpenEventStreams ?? 0;
+}
+
 /** One window's subscription as an SSE Response. */
 export function eventsResponse(): Response {
 	const encoder = new TextEncoder();
@@ -36,9 +44,11 @@ export function eventsResponse(): Response {
 			let heartbeat: ReturnType<typeof setInterval> | undefined;
 			let unsubscribe: (() => void) | undefined;
 
+			streams.__lhOpenEventStreams = openEventStreams() + 1;
 			const stop = () => {
 				if (closed) return;
 				closed = true;
+				streams.__lhOpenEventStreams = Math.max(0, openEventStreams() - 1);
 				unsubscribe?.();
 				if (heartbeat) clearInterval(heartbeat);
 			};

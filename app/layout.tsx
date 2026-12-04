@@ -34,6 +34,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			lang="en"
 			className={`${theme.mode} ${ui.variable} ${prose.variable}`}
 			style={vars as React.CSSProperties}
+			// Hosted web app (owner, 2026-12-04): read by components/hosted.ts.
+			data-lh-hosted={process.env.LH_HOSTED === "1" ? "1" : undefined}
 			suppressHydrationWarning
 		>
 			<body className="min-h-dvh antialiased">

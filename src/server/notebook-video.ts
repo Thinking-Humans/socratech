@@ -25,7 +25,9 @@ import {
 	notebookVideoMedia,
 	notebookVideoPrompt,
 	notebookVideoSource,
+	videoGateIssues,
 	videoProgressLine,
+	videoRepairRequest,
 	type NotebookVideoState,
 } from "../core/notebook-video.ts";
 import { JournalError } from "../core/journal.ts";
@@ -35,6 +37,7 @@ import { journalMediaDir, journalMediaFile } from "./journal-media.ts";
 import { requireJournal } from "./journals.ts";
 import { stores } from "./stores.ts";
 import { uploadToYouTube, type YouTubePrivacy } from "./youtube.ts";
+import { assertHostedAllows } from "../core/hosted.ts";
 
 /** Skills the agent gets, copied from the user's Claude skills folder. */
 const HYPERFRAMES_SKILLS = [
@@ -50,6 +53,10 @@ const HYPERFRAMES_SKILLS = [
 ];
 const ALLOWED_BASH = ["npx --yes hyperframes", "npx hyperframes", "ffprobe", "ffmpeg", "ls", "mkdir"];
 const KOKORO_VENV = path.join(/* turbopackIgnore: true */ os.homedir(), ".hyperframes", "kokoro-venv");
+/** Local word-timing model for burned-in captions (`hyperframes models install parakeet`). */
+const PARAKEET_DIR = path.join(/* turbopackIgnore: true */ os.homedir(), ".cache", "hyperframes", "parakeet");
+/** KaTeX's dist (CSS + fonts), copied into each project so maths never depends on a CDN. */
+const KATEX_DIST = path.join(PATHS.root, "node_modules", "katex", "dist");
 const LOG_LINES = 60;
 
 // ─── the taste skill (Settings → Notebook video) ─────────────────────────────
@@ -79,6 +86,8 @@ export interface VideoSetup {
 	skills: boolean;
 	kokoro: boolean;
 	ffmpeg: boolean;
+	/** Optional: without it the video has no captions. */
+	captions: boolean;
 }
 
 const userSkillsDir = () => path.join(/* turbopackIgnore: true */ os.homedir(), ".claude", "skills");
@@ -90,6 +99,7 @@ export function videoSetup(): VideoSetup {
 		skills: HYPERFRAMES_SKILLS.every((s) => fs.existsSync(path.join(/* turbopackIgnore: true */ userSkillsDir(), s, "SKILL.md"))),
 		kokoro: fs.existsSync(path.join(/* turbopackIgnore: true */ KOKORO_VENV, "bin", "python")),
 		ffmpeg: onPath("ffmpeg") && onPath("ffprobe"),
+		captions: fs.existsSync(PARAKEET_DIR) && fs.readdirSync(PARAKEET_DIR).length > 0,
 	};
 }
 
@@ -106,6 +116,7 @@ function run(cmd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<stri
 
 /** One-time install: HyperFrames skills, the render browser, local Kokoro voice. */
 export async function installVideoTools(onLine: (line: string) => void = () => {}): Promise<VideoSetup> {
+	assertHostedAllows("hyperframes-video", process.env);
 	const setup = videoSetup();
 	if (!setup.skills) {
 		onLine("installing HyperFrames skills");
@@ -118,6 +129,10 @@ export async function installVideoTools(onLine: (line: string) => void = () => {
 		await run("python3", ["-m", "venv", KOKORO_VENV]);
 		await run(path.join(KOKORO_VENV, "bin", "pip"), ["install", "-q", "kokoro-onnx", "soundfile"]);
 	}
+	if (!setup.captions) {
+		onLine("installing local caption timing (Parakeet)");
+		await run("npx", ["--yes", "hyperframes", "models", "install", "parakeet"]);
+	}
 	return videoSetup();
 }
 
@@ -127,7 +142,8 @@ const videoDir = (id: string) => path.join(/* turbopackIgnore: true */ PATHS.jou
 const stateFile = (id: string) => path.join(videoDir(id), "state.json");
 const projectDir = (id: string) => path.join(videoDir(id), "project");
 
-type Job = { proc: ChildProcess; state: NotebookVideoState; cancelled: boolean };
+/** proc is null between passes (while the server runs the quality gate). */
+type Job = { proc: ChildProcess | null; state: NotebookVideoState; cancelled: boolean };
 type VideoGlobal = { __lhNotebookVideoJobs?: Map<string, Job> };
 /** Process-global: route modules and HMR reloads share the running jobs. */
 function jobs(): Map<string, Job> {
@@ -207,6 +223,12 @@ function prepareProject(id: string, kind: "generate" | "update", request?: strin
 	killProjectStragglers(dir);
 	if (kind === "generate") fs.rmSync(dir, { recursive: true, force: true });
 	fs.mkdirSync(path.join(dir, "media"), { recursive: true });
+	const katex = path.join(dir, "assets", "katex");
+	if (fs.existsSync(KATEX_DIST) && !fs.existsSync(katex)) {
+		fs.mkdirSync(katex, { recursive: true });
+		for (const f of ["katex.min.css", "katex.min.js"]) fs.copyFileSync(path.join(KATEX_DIST, f), path.join(katex, f));
+		fs.cpSync(path.join(KATEX_DIST, "fonts"), path.join(katex, "fonts"), { recursive: true });
+	}
 	fs.writeFileSync(path.join(dir, "notebook.md"), notebookVideoSource(journal));
 	for (const name of notebookVideoMedia(journal)) {
 		const file = journalMediaFile(id, name);
@@ -232,21 +254,12 @@ function agentModel(): string | undefined {
 	return strong?.provider === "claude-code" ? strong.id : undefined;
 }
 
-export function startNotebookVideo(id: string, opts: { request?: string } = {}): NotebookVideoState {
-	requireJournal(id);
-	if (jobs().has(id)) throw new JournalError("A video for this notebook is already being made.", "conflict");
-	const setup = videoSetup();
-	if (!setup.claude) throw new JournalError("Notebook videos need Claude Code (Settings → Models → Claude Code).", "invalid");
-	if (!setup.skills || !setup.kokoro || !setup.ffmpeg) throw new JournalError("Install the video tools first (Settings → Notebook video).", "invalid");
-	const binary = getClaudeBinary()!;
-	const previous = readState(id);
-	const kind = opts.request?.trim() && previous.video && fs.existsSync(path.join(projectDir(id), "script.md")) ? "update" : "generate";
-	const dir = prepareProject(id, kind, opts.request);
-	const sourceHash = notebookVideoHash(requireJournal(id));
+/** Claude Code's argv for one unattended pass over the project. */
+function agentArgs(prompt: string): string[] {
 	const model = agentModel();
-	const args = [
+	return [
 		"-p",
-		notebookVideoPrompt(kind),
+		prompt,
 		"--output-format",
 		"stream-json",
 		"--verbose",
@@ -278,57 +291,70 @@ export function startNotebookVideo(id: string, opts: { request?: string } = {}):
 		NOTEBOOK_VIDEO_HEADLESS_RULES,
 		"--no-session-persistence",
 	];
-	const proc = spawn(binary, args, {
-		cwd: dir,
-		// Own process group: cancel kills claude AND its npx / Chrome / ffmpeg children.
-		detached: true,
-		stdio: ["ignore", "pipe", "pipe"],
-		env: { ...process.env, HYPERFRAMES_PYTHON: path.join(KOKORO_VENV, "bin", "python"), HYPERFRAMES_SKIP_SKILLS: "1" },
+}
+
+/** The quality gate: the server's own `hyperframes check --json` on the finished project. */
+function gateCheck(dir: string): Promise<string[]> {
+	return new Promise((resolve, reject) => {
+		const p = spawn("npx", ["--yes", "hyperframes", "check", "--json"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HYPERFRAMES_SKIP_SKILLS: "1" } });
+		let out = "";
+		p.stdout.on("data", (d) => (out += d));
+		p.stderr.resume();
+		// check drives Chrome: never let a hang leave the job "running" forever.
+		const timer = setTimeout(() => p.kill("SIGKILL"), 180_000);
+		p.on("error", (e) => (clearTimeout(timer), reject(e)));
+		// close, not exit: the large JSON report can still be in the pipe at exit.
+		p.on("close", () => {
+			clearTimeout(timer);
+			try {
+				resolve(videoGateIssues(JSON.parse(out)));
+			} catch {
+				reject(new Error(`check printed no report: ${out.slice(-200)}`));
+			}
+		});
 	});
+}
+
+/** Repair passes after the gate fails (each is a full agent run: 5–20 minutes). */
+const MAX_REPAIRS = 1;
+
+export function startNotebookVideo(id: string, opts: { request?: string } = {}): NotebookVideoState {
+	assertHostedAllows("hyperframes-video", process.env);
+	requireJournal(id);
+	if (jobs().has(id)) throw new JournalError("A video for this notebook is already being made.", "conflict");
+	const setup = videoSetup();
+	if (!setup.claude) throw new JournalError("Notebook videos need Claude Code (Settings → Models → Claude Code).", "invalid");
+	if (!setup.skills || !setup.kokoro || !setup.ffmpeg) throw new JournalError("Install the video tools first (Settings → Notebook video).", "invalid");
+	const binary = getClaudeBinary()!;
+	const previous = readState(id);
+	const kind = opts.request?.trim() && previous.video && fs.existsSync(path.join(projectDir(id), "script.md")) ? "update" : "generate";
+	const dir = prepareProject(id, kind, opts.request);
+	const sourceHash = notebookVideoHash(requireJournal(id));
+	const render = path.join(dir, "renders", "notebook.mp4");
+	const backup = path.join(dir, "renders", "notebook.gate-failed.mp4");
+	fs.rmSync(backup, { force: true });
 	const state: NotebookVideoState = {
 		status: "running",
 		kind,
 		...(opts.request?.trim() ? { request: opts.request.trim() } : {}),
-		...(previous.video ? { video: previous.video, sourceHash: previous.sourceHash } : {}),
+		...(previous.video ? { video: previous.video, sourceHash: previous.sourceHash, issues: previous.issues } : {}),
 		startedAt: new Date().toISOString(),
 		log: [kind === "update" ? `updating: ${opts.request!.trim()}` : "starting from scratch"],
-		pid: proc.pid,
 	};
-	const job: Job = { proc, state, cancelled: false };
+	const job: Job = { proc: null, state, cancelled: false };
 	jobs().set(id, job);
-	writeState(id, state);
 
 	let lastWrite = 0;
-	const push = (line: string) => {
+	const push = (line: string, flush = false) => {
 		state.log = [...state.log, line].slice(-LOG_LINES);
-		if (Date.now() - lastWrite > 1000) {
+		if (flush || Date.now() - lastWrite > 1000) {
 			lastWrite = Date.now();
 			writeState(id, state);
 		}
 	};
-	let buf = "";
-	let result: { is_error?: boolean; result?: string } | null = null;
-	proc.stdout!.on("data", (chunk: Buffer) => {
-		buf += chunk.toString("utf8");
-		let nl: number;
-		while ((nl = buf.indexOf("\n")) >= 0) {
-			const raw = buf.slice(0, nl);
-			buf = buf.slice(nl + 1);
-			if (!raw.trim()) continue;
-			try {
-				const event = JSON.parse(raw) as { type?: string };
-				if (event.type === "result") result = event as typeof result;
-				const line = videoProgressLine(event);
-				if (line) push(line);
-			} catch {
-				// not JSON — ignore
-			}
-		}
-	});
-	let stderr = "";
-	proc.stderr!.on("data", (d: Buffer) => (stderr = (stderr + d.toString("utf8")).slice(-2000)));
+
 	let finished = false;
-	const finish = (code: number | null, err?: Error) => {
+	const finish = (done: Partial<NotebookVideoState>) => {
 		if (finished) return;
 		finished = true;
 		jobs().delete(id);
@@ -338,25 +364,92 @@ export function startNotebookVideo(id: string, opts: { request?: string } = {}):
 		} catch {
 			return; // the notebook was deleted mid-run: leave nothing behind
 		}
-		const done: NotebookVideoState = { ...state, pid: undefined, finishedAt: new Date().toISOString() };
-		const render = path.join(dir, "renders", "notebook.mp4");
-		if (job.cancelled) {
-			done.status = "cancelled";
-		} else if (code === 0 && fs.existsSync(render) && fs.statSync(render).size > 0) {
-			const mediaDir = journalMediaDir(id);
-			fs.mkdirSync(mediaDir, { recursive: true });
-			const name = mediaFileName("notebook-video.mp4", randomUUID().slice(0, 6));
-			fs.copyFileSync(render, path.join(mediaDir, name));
-			if (previous.video && previous.video !== name) fs.rmSync(path.join(mediaDir, previous.video), { force: true });
-			Object.assign(done, { status: "done", video: name, sourceHash, summary: result?.result?.trim(), error: undefined, youtube: undefined });
-		} else {
-			done.status = "failed";
-			done.error = err?.message ?? (result?.result?.trim() || stderr.trim().split("\n").pop() || `the agent exited (${code}) without renders/notebook.mp4`);
-		}
-		writeState(id, done);
+		writeState(id, { ...state, pid: undefined, finishedAt: new Date().toISOString(), ...done });
 	};
-	proc.on("error", (err) => finish(null, err));
-	proc.on("exit", (code) => finish(code));
+
+	/** Copy a finished render into the notebook's media store as the current video. */
+	const deliver = (file: string, summary: string | undefined, issues: string[]) => {
+		const mediaDir = journalMediaDir(id);
+		fs.mkdirSync(mediaDir, { recursive: true });
+		const name = mediaFileName("notebook-video.mp4", randomUUID().slice(0, 6));
+		fs.copyFileSync(file, path.join(mediaDir, name));
+		if (previous.video && previous.video !== name) fs.rmSync(path.join(mediaDir, previous.video), { force: true });
+		finish({ status: "done", video: name, sourceHash, summary, error: undefined, youtube: undefined, issues: issues.length ? issues : undefined });
+	};
+
+	const runPass = (prompt: string, repairs: number) => {
+		const proc = spawn(binary, agentArgs(prompt), {
+			cwd: dir,
+			// Own process group: cancel kills claude AND its npx / Chrome / ffmpeg children.
+			detached: true,
+			stdio: ["ignore", "pipe", "pipe"],
+			env: { ...process.env, HYPERFRAMES_PYTHON: path.join(KOKORO_VENV, "bin", "python"), HYPERFRAMES_SKIP_SKILLS: "1" },
+		});
+		job.proc = proc;
+		state.pid = proc.pid;
+		writeState(id, state);
+
+		let buf = "";
+		let result: { is_error?: boolean; result?: string } | null = null;
+		proc.stdout!.on("data", (chunk: Buffer) => {
+			buf += chunk.toString("utf8");
+			let nl: number;
+			while ((nl = buf.indexOf("\n")) >= 0) {
+				const raw = buf.slice(0, nl);
+				buf = buf.slice(nl + 1);
+				if (!raw.trim()) continue;
+				try {
+					const event = JSON.parse(raw) as { type?: string };
+					if (event.type === "result") result = event as typeof result;
+					const line = videoProgressLine(event);
+					if (line) push(line);
+				} catch {
+					// not JSON — ignore
+				}
+			}
+		});
+		let stderr = "";
+		proc.stderr!.on("data", (d: Buffer) => (stderr = (stderr + d.toString("utf8")).slice(-2000)));
+		let ended = false;
+		const end = async (code: number | null, err?: Error) => {
+			if (ended) return;
+			ended = true;
+			job.proc = null;
+			const summary = result?.result?.trim();
+			if (job.cancelled) return finish({ status: "cancelled" });
+			if (code !== 0 || !fs.existsSync(render) || fs.statSync(render).size === 0) {
+				// A repair pass that broke the render: keep the gate-failed video rather than nothing.
+				if (fs.existsSync(backup)) return deliver(backup, state.summary, state.issues ?? []);
+				return finish({ status: "failed", error: err?.message ?? (summary || stderr.trim().split("\n").pop() || `the agent exited (${code}) without renders/notebook.mp4`) });
+			}
+			push("quality gate: hyperframes check", true);
+			let issues: string[];
+			try {
+				issues = await gateCheck(dir);
+			} catch (e) {
+				push(`quality gate skipped: ${e instanceof Error ? e.message : String(e)}`);
+				issues = [];
+			}
+			if (job.cancelled) return finish({ status: "cancelled" });
+			if (!issues.length) {
+				push("quality gate: passed", true);
+				return deliver(render, summary, []);
+			}
+			push(`quality gate: ${issues.length} problem${issues.length === 1 ? "" : "s"}${repairs < MAX_REPAIRS ? ", repairing" : ""}`, true);
+			if (repairs >= MAX_REPAIRS) return deliver(render, summary, issues);
+			fs.copyFileSync(render, backup);
+			fs.rmSync(render, { force: true });
+			fs.writeFileSync(path.join(dir, "request.md"), `${videoRepairRequest(issues)}\n`);
+			state.summary = summary;
+			state.issues = issues;
+			killProjectStragglers(dir);
+			runPass(notebookVideoPrompt("update"), repairs + 1);
+		};
+		proc.on("error", (e) => void end(null, e));
+		proc.on("exit", (code) => void end(code));
+	};
+
+	runPass(notebookVideoPrompt(kind), 0);
 	return state;
 }
 
@@ -377,7 +470,7 @@ export function cancelNotebookVideo(id: string): NotebookVideoState {
 	const job = jobs().get(id);
 	if (!job) return notebookVideoState(id);
 	job.cancelled = true;
-	const pid = job.proc.pid;
+	const pid = job.proc?.pid;
 	if (pid) {
 		killGroup(pid, "SIGTERM");
 		setTimeout(() => killGroup(pid, "SIGKILL"), 5000).unref();

@@ -22,6 +22,7 @@ import type { AgentBuildOptions } from "../agent/teacher-agent.ts";
 import { stores } from "./stores.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 import { compactionInFlight } from "./compaction.ts";
+import { isHosted } from "../core/hosted.ts";
 
 export const pluginDirectory = path.join(/* turbopackIgnore: true */ PATHS.data, "plugins");
 // Explicitly staged by build-server, not discovered by Next's filesystem tracer.
@@ -100,6 +101,8 @@ function runtime(): Runtime {
 			installationErrors[id] = `Task recovery failed: ${error}`;
 		}
 		await host.initialize();
+		// Hosted (owner, 2026-12-04): Labs is the only visual path, so it is on.
+		if (isHosted(process.env) && !host.list().some((p) => p.id === "labs" && p.enabled)) await host.setEnabled("labs", true);
 	});
 	global.__lhPlugins = { host, ready };
 	return global.__lhPlugins;

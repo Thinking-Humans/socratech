@@ -1,6 +1,7 @@
 import { isPluginHostError } from "./plugin-host.ts";
 import { apiRequestRefusal } from "./desktop-access.ts";
 import type { PluginFrontendContext, PluginInfo } from "../core/plugins.ts";
+import { HOSTED_FEATURE_MESSAGES, isHosted } from "../core/hosted.ts";
 
 /** Thin HTTP adapter, separately injectable so its tests never boot plugins. */
 export interface PluginTransportHost {
@@ -42,6 +43,12 @@ export function createPluginTransport(deps: { getHost(): Promise<PluginTransport
 			const body = await objectBody(request);
 			if (typeof body.enabled !== "boolean") throw new InputError("enabled must be a boolean");
 			const host = await deps.getHost();
+			// Hosted (owner, 2026-12-04): core plugins only, and Labs stays on.
+			if (isHosted(process.env)) {
+				const info = host.list().find((p) => p.id === id);
+				if (info?.origin !== "core") throw new InputError(HOSTED_FEATURE_MESSAGES["community-plugins"]);
+				if (id === "labs" && !body.enabled) throw new InputError("Labs draws the web app's visuals, so it stays on.");
+			}
 			await host.setEnabled(id, body.enabled);
 			return json(catalog(host));
 		}),

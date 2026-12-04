@@ -37,6 +37,7 @@ import { effectiveSettings, stores } from "./stores.ts";
 import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
 import { preparePluginQuestionSubmission, reconcilePluginQuestionCompatibility, type QuestionTypeResolver } from "./plugin-questions.ts";
 import { searchAvailable, searchProvider } from "./search.ts";
+import { logVisualFallback } from "./visual-fallbacks.ts";
 import { prepareSubmissionImages, prepareSubmissionImageChannels, prepareProblemSubmissionImageChannels, submissionImagePolicyKey } from "./submission-images.ts";
 import { preparePluginProblemSubmission, requirePluginProblemTarget, type ProblemTypeResolver } from "./plugin-problems.ts";
 import { providerKeyPresent } from "./keys.ts";
@@ -108,6 +109,21 @@ function connectionBackgroundAllowed(provider: string): boolean {
 
 function settlementErrorText(error: unknown): string {
 	return error instanceof TurnPersistenceError ? error.message : "An error occurred.";
+}
+
+/** Every teacher-dispatched job; demo/visual builds are logged as lab
+ *  fallbacks (the teacher chose a builder over the instant labs). */
+function spawnJob(job: { id: string; kind: string }, input?: Parameters<typeof jobRunner.runJob>[1]): void {
+	if (job.kind === "demo" || job.kind === "visual") {
+		const raw = (input ?? {}) as { title?: unknown; brief?: unknown };
+		logVisualFallback({
+			source: job.kind === "demo" ? "chat-demo" : "chat-visual",
+			title: typeof raw.title === "string" ? raw.title : "",
+			brief: typeof raw.brief === "string" ? raw.brief : "",
+			reason: "teacher chose builder",
+		});
+	}
+	void jobRunner.runJob(job.id, input);
 }
 
 const jobRunner = createJobRunner({
@@ -750,7 +766,7 @@ export async function handleChatInput(
 		jobs: {
 			chatId,
 			jobStore: stores.jobStore,
-			spawn: (job, input) => void jobRunner.runJob(job.id, input),
+			spawn: spawnJob,
 			searchAvailable,
 		},
 		...(graphToolsEnabled(effective) ? { graph: { chatStore: stores.chatStore, graphStore: stores.graphStore } } : {}),
@@ -778,7 +794,7 @@ export async function handleChatInput(
 						chatId,
 						chatStore: stores.chatStore,
 						jobStore: stores.jobStore,
-						spawn: (job, input) => void jobRunner.runJob(job.id, input),
+						spawn: spawnJob,
 						// The registry drop's signal (2026-09-20): no live engine
 						// = no research tool in the teacher's registry.
 						searchAvailable,
@@ -794,7 +810,7 @@ export async function handleChatInput(
 						// dispatch (owner ruling — phase-omnipresent), so its ctx
 						// needs the same job wiring as the teacher's.
 						jobStore: stores.jobStore,
-						spawn: (job, input) => void jobRunner.runJob(job.id, input),
+						spawn: spawnJob,
 						searchAvailable,
 						// The map reader (wave 7): the prober reads the learner's
 						// knowledge graph through tools when the gate opens —

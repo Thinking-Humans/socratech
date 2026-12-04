@@ -63,6 +63,7 @@ import { BrainSection } from "./brain-section.tsx";
 import { PluginsSection } from "./plugins-section.tsx";
 import { PluginSettingsPage } from "./plugin-settings-page.tsx";
 import { usePlugins } from "@/components/plugins";
+import { useHosted } from "@/components/hosted";
 import { ChatGPTUIProvider } from "./chatgpt-connection.tsx";
 import { NativeSubscriptionUIProvider } from "./subscription-connections.tsx";
 
@@ -82,6 +83,9 @@ const SECTIONS = [
 	{ id: "brain", label: "Second brain", icon: BrainIcon },
 	{ id: "general", label: "General", icon: SettingsIcon },
 ] as const;
+/** Code (accelerators), the MCP endpoint (Claude) and the HyperFrames video
+ * setup are desktop-only; hosted notebook video lives in the notebook. */
+const HOSTED_HIDDEN_SECTIONS = new Set<string>(["claude", "accelerators", "notebook-video"]);
 type SectionId = (typeof SECTIONS)[number]["id"] | "plugins" | "core-plugins" | `plugin:${string}`;
 
 /** `open(section?, row?)` — the optional ROW deep-links into the Keys
@@ -257,11 +261,14 @@ export function SettingsDialogBody({
 	useEffect(() => {
 		if (missingPlugin) setActive(management);
 	}, [missingPlugin, management]);
-	const selected = missingPlugin ? management : active;
+	const hosted = useHosted();
+	const hostedHidden = hosted && (HOSTED_HIDDEN_SECTIONS.has(active) || active === "plugins");
+	const selected = missingPlugin ? management : hostedHidden ? "keys" : active;
 	const navSections: { id: SectionId; label: string; icon?: LucideIcon }[] = [
-		...SECTIONS,
+		// Hosted (owner, 2026-12-04): desktop-only sections are not offered.
+		...SECTIONS.filter((section) => !hosted || !HOSTED_HIDDEN_SECTIONS.has(section.id)),
 		{ id: "core-plugins", label: "Core plugins", icon: PlugIcon },
-		{ id: "plugins", label: "Community plugins", icon: PuzzleIcon },
+		...(hosted ? [] : [{ id: "plugins" as const, label: "Community plugins", icon: PuzzleIcon }]),
 		...enabledPlugins.map(plugin => ({ id: `plugin:${plugin.info.id}` as const, label: plugin.info.manifest?.name ?? plugin.info.id })),
 	];
 

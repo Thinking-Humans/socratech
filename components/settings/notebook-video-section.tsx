@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import { SettingsGroup, SettingsRow } from "./controls";
 
-type Setup = { claude: boolean; skills: boolean; kokoro: boolean; ffmpeg: boolean };
+type Setup = { claude: boolean; skills: boolean; kokoro: boolean; ffmpeg: boolean; captions: boolean };
 type View = { taste: string; custom: boolean; defaultTaste: string; setup: Setup; error?: string };
 type YouTube = { configured: boolean; connected: boolean; clientId?: string };
 
@@ -19,6 +19,7 @@ const SETUP_LABEL: Record<keyof Setup, string> = {
 	skills: "HyperFrames skills",
 	kokoro: "Local Kokoro voice",
 	ffmpeg: "FFmpeg",
+	captions: "Caption timing (Parakeet, optional)",
 };
 
 async function json<T>(url: string, method = "GET", body?: unknown): Promise<T> {

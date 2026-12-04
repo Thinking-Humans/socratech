@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Toggle } from "./controls";
 import { useChatGPTBridge } from "./subscription-client";
 import type { CloseOutcome } from "@/components/interaction-layers";
+import { useHosted } from "@/components/hosted";
+import { HOSTED_FEATURE_MESSAGES } from "@/src/core";
 
 export const CHATGPT_NOTICE = "LearnHarness stores your ChatGPT account details and credentials in an unencrypted local file on this device. When this connection is used, relevant conversation context, learning material, and tool results are sent directly to OpenAI. ChatGPT plan limits apply; any additional credits are authorized and managed in ChatGPT, not LearnHarness.";
 export function chatGPTNotice(web = false): string { return web ? `${CHATGPT_NOTICE.replace("on this device", "on the machine running LearnHarness")} Complete ChatGPT sign-in in a browser on that same machine.` : CHATGPT_NOTICE; }
@@ -333,6 +335,8 @@ function AccountDialog({ children, onClose, busy }: { children: React.ReactNode;
 /** Shared compact settings/setup row; account selection precedes the quiet action. */
 export function ChatGPTConnection({ labelClassName }: { setup?: boolean; labelClassName?: string } = {}) {
 	const ui = useContext(Context);
+	// Hosted (owner, 2026-12-04): the sign-in needs a loopback redirect.
+	if (useHosted()) return <p className="text-xs text-muted-foreground" data-testid="chatgpt-connection">{HOSTED_FEATURE_MESSAGES["chatgpt-subscription"]}</p>;
 	const active = ui.status.accounts.find((a) => a.id === ui.status.activeId && a.connected);
 	const accounts = ui.status.accounts.filter((a) => a.connected);
 	return <div className="flex flex-col gap-2" data-testid="chatgpt-connection">

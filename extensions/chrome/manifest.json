@@ -1,12 +1,13 @@
 {
 	"manifest_version": 3,
 	"name": "Socratech Clip",
-	"version": "0.2.0",
-	"description": "Add the page you are reading to your Socratech vault as an interactive notebook.",
+	"version": "0.3.0",
+	"description": "Highlight, annotate and clip what you read into your Socratech notebooks, or have Socratech explain it with a visualization.",
 	"permissions": [
 		"activeTab",
 		"scripting",
-		"storage"
+		"storage",
+		"contextMenus"
 	],
 	"host_permissions": [
 		"http://localhost/*",
@@ -39,5 +40,9 @@
 			],
 			"run_at": "document_idle"
 		}
+	],
+	"optional_host_permissions": [
+		"http://*/*",
+		"https://*/*"
 	]
 }

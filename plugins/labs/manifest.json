@@ -1,0 +1,11 @@
+{
+  "apiVersion": 1,
+  "id": "labs",
+  "name": "Labs",
+  "version": "0.1.0",
+  "minAppVersion": "0.4.1",
+  "description": "Prebuilt visual labs the teacher drives with short step-by-step scene scripts: graphs, geometry and vectors that appear instantly, without building a demo.",
+  "main": "main.js",
+  "backend": "backend.cjs",
+  "styles": "styles.css"
+}

@@ -1,6 +1,7 @@
 import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
 import { subscriptionRequestOrigin } from "./desktop-access.ts";
 import { webSubscriptionOwner, webSubscriptionsEnabled, webSubscriptionStatus } from "./web-subscriptions.ts";
+import { HOSTED_FEATURE_MESSAGES, isHosted } from "../core/hosted.ts";
 
 // Lives in desktop-access.ts so proxy.ts can share it without loading the
 // subscription runtime; re-exported for existing callers.
@@ -42,6 +43,9 @@ export async function subscriptionControlsResponse(request: Request): Promise<Re
 		if (providerId !== "chatgpt" && !NATIVE_SUBSCRIPTIONS.some((provider) => provider.providerId === providerId)) return error("Unsupported connection.", 400);
 		const allowed = providerId === "chatgpt" ? ["login", "cancel", "select", "disconnect", "logout", "consent"] : ["login", "cancel", "respond", "open", "retry", "disconnect", "consent"];
 		if (typeof fields.op !== "string" || !allowed.includes(fields.op)) return error("Unsupported control.", 400);
+		// Hosted (owner, 2026-12-04): ChatGPT sign-in waits on a loopback redirect
+		// to this server, which the learner's browser cannot reach.
+		if (providerId === "chatgpt" && isHosted(process.env) && fields.op === "login") return error(HOSTED_FEATURE_MESSAGES["chatgpt-subscription"], 403);
 		return Response.json(await webSubscriptionOwner().control(providerId as string, fields, subscriptionRequestOrigin(request)!), { headers: HEADERS });
 	} catch {
 		return error("The subscription connection could not be changed. Retry or reconnect in Providers.", 400);

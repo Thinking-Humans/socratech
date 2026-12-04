@@ -49,7 +49,9 @@ import type { ChatStore, JournalStore } from "../core/ports.ts";
 import { connectKernel, interruptKernel, kernelStatus, restartKernel, runCode, type KernelStatus, type RunResult } from "./code-runner.ts";
 import { getAccelerator, reconcileRunPods } from "./accelerators.ts";
 import { marimoCleanCheck, type MarimoCleanReport } from "./marimo-check.ts";
-import { ModelTextError, quickTextStream, strongTextStream } from "./model-text.ts";
+import { ModelTextError, quickTextStream, strongTextStream, type TextPrompt } from "./model-text.ts";
+import { journalMediaFile } from "./journal-media.ts";
+import { isImageName, mediaRefs } from "../core/journal-media.ts";
 import { stores } from "./stores.ts";
 
 export function newJournalId(): string {
@@ -373,6 +375,19 @@ export function interruptJournalKernel(id: string): boolean {
 }
 
 const ASK_ANSWER_PREFIX = "**/ask** ";
+/** Images past this many (the latest win) stay markdown references only. */
+const MAX_PROMPT_IMAGES = 8;
+
+/** The journal images a notebook prompt embeds, attached so the model sees
+ *  them, not just `![](media/x.png)`. */
+export function withJournalImages(journalId: string, text: string): TextPrompt {
+	const names = [...new Set(mediaRefs(text))].filter(isImageName).slice(-MAX_PROMPT_IMAGES);
+	const images = names.flatMap((name) => {
+		const file = journalMediaFile(journalId, name);
+		return file ? [{ label: `Image media/${name}:`, file }] : [];
+	});
+	return images.length ? { text, images } : text;
+}
 
 /**
  * Stream the strong model's answer to `question` about one cell (it sees
@@ -382,7 +397,7 @@ const ASK_ANSWER_PREFIX = "**/ask** ";
  */
 export function journalAskStream(id: string, cellId: string, question: string): ReadableStream<Uint8Array> {
 	if (!question.trim()) throw new JournalError("The question is empty.", "invalid");
-	const prompt = journalAskPrompt(requireJournal(id), cellId, question.trim());
+	const prompt = withJournalImages(id, journalAskPrompt(requireJournal(id), cellId, question.trim()));
 	const save = (answer: string) => {
 		const fresh = stores.journalStore.getJournal(id);
 		if (!fresh) return;
@@ -414,7 +429,7 @@ export function journalAgentStream(id: string, cellId: string): ReadableStream<U
 	if (!cell) throw new JournalError(`No cell [${cellId}] in journal [${id}].`, "not_found");
 	if (cell.role !== "agent") throw new JournalError("Only agent cells run the agent.", "invalid");
 	if (!cell.source.trim()) throw new JournalError("The agent cell is empty — write a request first.", "invalid");
-	const prompt = journalAgentPrompt(journal, cellId);
+	const prompt = withJournalImages(id, journalAgentPrompt(journal, cellId));
 	try {
 		return strongTextStream(JOURNAL_AGENT_SYSTEM_PROMPT, prompt, "journal-agent", undefined, (answer) => {
 			patchJournalCell(id, cellId, { output: answer.trim() });
@@ -437,7 +452,7 @@ export function searchAllJournals(query: string): JournalSearchHit[] {
 /** Inline ask while editing (cheap slot, low thinking — latency first): stream an explanation / insert text about the
  *  highlighted passage. Ephemeral — nothing is saved. */
 export function journalInlineStream(id: string, cellId: string, input: InlineAskInput, signal?: AbortSignal): ReadableStream<Uint8Array> {
-	const prompt = inlineAskPrompt(requireJournal(id), cellId, input);
+	const prompt = withJournalImages(id, inlineAskPrompt(requireJournal(id), cellId, input));
 	const system = input.mode === "insert" ? INLINE_INSERT_SYSTEM_PROMPT : INLINE_EXPLAIN_SYSTEM_PROMPT;
 	try {
 		return quickTextStream(system, prompt, "notebook-inline", signal);
@@ -459,7 +474,7 @@ export async function draftCellFlashcards(id: string, cellId: string, signal?: A
 	if (flashcardSourceText(cell) === null) throw new JournalError("The cell is empty — nothing to make flashcards from.", "invalid");
 	let stream: ReadableStream<Uint8Array>;
 	try {
-		stream = strongTextStream(FLASHCARD_DRAFT_SYSTEM_PROMPT, flashcardDraftPrompt(journal, cellId), "journal-flashcards", signal);
+		stream = strongTextStream(FLASHCARD_DRAFT_SYSTEM_PROMPT, withJournalImages(id, flashcardDraftPrompt(journal, cellId)), "journal-flashcards", signal);
 	} catch (err) {
 		if (err instanceof ModelTextError) throw new JournalError(err.message, "invalid");
 		throw err;

@@ -73,6 +73,11 @@ export function unregisterTurn(chatId: string, ownerHandle?: PiTurnHandle): void
 	runs().delete(chatId);
 }
 
+/** Turns running in any chat (hosted idle stop). */
+export function runningTurnCount(): number {
+	return runs().size;
+}
+
 /** The live turn handle for a chat, or undefined — the subscribe endpoint's
  *  and the abort channel's resolution point. */
 export function runningTurn(chatId: string): PiTurnHandle | undefined {

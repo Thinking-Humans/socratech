@@ -28,6 +28,7 @@ import { ComputeBar } from "@/components/journal/compute-bar";
 import { useKernelStatus } from "@/components/journal/kernel-status";
 import { JOURNAL_FOCUS_CELL_EVENT } from "@/components/journal/search-everything";
 import { cn, formatWhen } from "@/lib/utils";
+import { useHosted } from "@/components/hosted";
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -275,7 +276,8 @@ export function JournalView({
 		[journalIdNow, load],
 	);
 
-	const runnableIds = (journal?.cells ?? []).filter((c) => c.role === "code" && runnableLang(c.lang) && c.source.trim()).map((c) => c.id);
+	const hosted = useHosted();
+	const runnableIds = hosted ? [] : (journal?.cells ?? []).filter((c) => c.role === "code" && runnableLang(c.lang) && c.source.trim()).map((c) => c.id);
 
 	const runAll = async () => {
 		for (const id of runnableIds) await runCell(id);
@@ -510,6 +512,27 @@ export function JournalView({
 		const cell = journal.cells.find((c) => c.id === runId);
 		if (cell?.role === "agent" && !cell.output?.trim()) void runAgent(runId);
 	}, [loaded, journal, runAgent]);
+
+	// Chrome extension "Explain with Socratech visualization" (owner,
+	// 2026-12-04): `?visualize=<cellId>` runs the Labs visualizer on the
+	// clipped cell once, stripped like `run` so a reload never repeats it.
+	const launchVisualizeRef = useRef<string | null>(null);
+	useEffect(() => {
+		if (!loaded || !journal) return;
+		const params = new URLSearchParams(window.location.search);
+		const cellId = params.get("visualize");
+		if (!cellId || launchVisualizeRef.current === cellId) return;
+		launchVisualizeRef.current = cellId;
+		params.delete("visualize");
+		const rest = params.toString();
+		window.history.replaceState(window.history.state, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
+		if (journal.cells.some((c) => c.id === cellId)) void visualizeCell(cellId);
+	}, [loaded, journal, visualizeCell]);
+
+	// The extension clips into the notebook last opened here.
+	useEffect(() => {
+		if (journalIdNow) void journalApi.markOpened(journalIdNow).catch(() => {});
+	}, [journalIdNow]);
 
 	// The notebook's keys (Jupyter-style command mode), all from the registry
 	// so Settings → Keyboard rebinds them. Edit-mode keys live in the cell.
@@ -800,7 +823,7 @@ export function JournalView({
 							{published ? "Republish" : "Publish"}
 						</button>
 					</div>
-					<ComputeBar
+					{!hosted && <ComputeBar
 						journalId={journal.id}
 						accelerator={journal.accelerator}
 						kernel={kernel}
@@ -813,7 +836,7 @@ export function JournalView({
 								setTimeout(() => setNotice(null), 4000);
 							}
 						}}
-					/>
+					/>}
 					{error && (
 						<p className="text-xs text-destructive" role="alert">
 							{error}
@@ -888,7 +911,7 @@ export function JournalView({
 							<AddButton icon={<SparklesIcon className="size-3" />} label="Agent" hint="journal-new-agent" onClick={() => void addCell("agent")} />
 							<AddButton icon={<MessageSquareQuoteIcon className="size-3" />} label="Aside" onClick={() => void addCell("aside")} />
 						</div>
-						{journal.cells.length > 0 && <NotebookVideoPanel key={journal.id} journalId={journal.id} title={journal.title} />}
+						{journal.cells.length > 0 && !hosted && <NotebookVideoPanel key={journal.id} journalId={journal.id} title={journal.title} />}
 					</>
 				)}
 			</div>

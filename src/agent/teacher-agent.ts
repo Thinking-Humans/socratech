@@ -28,6 +28,7 @@ import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
 import { PluginQuestionLedger, type NativePluginQuestionContribution } from "./plugin-question-tools.ts";
+import { isHosted } from "../core/hosted.ts";
 
 /**
  * The two teaching-side agents (docs/archive/probe-teach-split.md): the PROBER and
@@ -92,8 +93,16 @@ export function composeInstructions(kind: AgentKind, switches?: Record<string, b
 		.map((s) => (s.enabled ? s.overrideText! : s.sourceText))
 		.map((t) => t.trim())
 		.filter(Boolean)
+		.concat(isHosted(process.env) && kind === "teacher" ? [HOSTED_TEACHER_NOTE] : [])
 		.join("\n\n---\n\n");
 }
+
+/** Hosted (owner, 2026-12-04): Labs-only visuals — the `demo` builder needs a
+ * headless browser the web containers do not ship, so it is not in the
+ * toolset. Appended last so it outranks the demos section's fallback advice. */
+const HOSTED_TEACHER_NOTE = "## This is the Socratech web app\n\n" +
+	"There is no `demo` tool here. For a dynamic idea use a `lab`; if no lab fits, use `visual` for a precise figure, mermaid for relations, or explain in prose. " +
+	"Learners cannot run code cells in the web app, so never ask them to run code; show the expected output instead.";
 
 // The switch-free source composition, cached per kind (module-load once).
 // With promptSwitches provided, baseAgentOptions composes FRESH per turn —

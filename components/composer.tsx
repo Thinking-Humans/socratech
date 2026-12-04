@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { ArrowRightIcon, CornerDownLeftIcon, SquareIcon } from "lucide-react";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import { ArrowRightIcon, CornerDownLeftIcon, SquareIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PathInput } from "@/components/path-input";
 import { AttachFilesButton } from "@/components/attach-files-button";
@@ -40,6 +41,69 @@ export function enterAction(state: {
 	return "none";
 }
 
+/** Formats the server accepts as native image input (submission-images.ts). */
+const PASTE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+export const MAX_COMPOSER_IMAGES = 6;
+const MAX_COMPOSER_IMAGE_BYTES = 8 * 1024 * 1024;
+/** Base64 budget for one send: the dev/desktop server caps request bodies at 26 MB. */
+const MAX_COMPOSER_BASE64 = 20 * 1024 * 1024;
+
+/** Append what fits (count and total base64 size); the rest is skipped. */
+export function fitComposerImages(current: readonly ImageContent[], added: readonly ImageContent[]): { images: ImageContent[]; skipped: number } {
+	const images = [...current];
+	let total = images.reduce((sum, image) => sum + image.data.length, 0);
+	let skipped = 0;
+	for (const image of added) {
+		if (images.length >= MAX_COMPOSER_IMAGES || total + image.data.length > MAX_COMPOSER_BASE64) { skipped++; continue; }
+		images.push(image);
+		total += image.data.length;
+	}
+	return { images, skipped };
+}
+
+/** Clipboard image files (screenshots, copied images) → native image
+ *  content. Unsupported formats and oversized files are skipped. */
+export function clipboardImageFiles(data: DataTransfer | null): { files: File[]; skipped: number } {
+	const images = [...(data?.files ?? [])].filter((file) => file.type.startsWith("image/"));
+	const files = images.filter((file) => PASTE_IMAGE_TYPES.includes(file.type) && file.size <= MAX_COMPOSER_IMAGE_BYTES);
+	return { files, skipped: images.length - files.length };
+}
+function fileToImage(file: File): Promise<ImageContent> {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => {
+			const url = String(reader.result);
+			resolve({ type: "image", mimeType: file.type, data: url.slice(url.indexOf(",") + 1) });
+		};
+		reader.onerror = () => reject(reader.error);
+		reader.readAsDataURL(file);
+	});
+}
+
+/** Thumbnails of the images waiting to be sent, each removable. */
+function ComposerImages({ images, onRemove, notice }: { images: readonly ImageContent[]; onRemove: (index: number) => void; notice?: string }) {
+	if (!images.length && !notice) return null;
+	return (
+		<div data-testid="composer-images" className="flex flex-wrap items-center gap-1.5 px-3 pt-2">
+			{images.map((image, index) => (
+				<div key={index} className="group relative size-14 overflow-hidden rounded-md border border-border bg-muted">
+					{/* eslint-disable-next-line @next/next/no-img-element */}
+					<img src={`data:${image.mimeType};base64,${image.data}`} alt={`Pasted image ${index + 1}`} className="size-full object-cover" draggable={false} />
+					<button
+						type="button"
+						aria-label={`Remove pasted image ${index + 1}`}
+						onClick={() => onRemove(index)}
+						className="absolute top-0.5 right-0.5 flex size-4 items-center justify-center rounded-full bg-background/90 text-foreground opacity-80 transition-opacity hover:opacity-100"
+					>
+						<XIcon className="size-3" />
+					</button>
+				</div>
+			))}
+			{notice && <span role="status" className="text-[11px] text-muted-foreground">{notice}</span>}
+		</div>
+	);
+}
+
 /**
  * Session composer with local keystroke state. The owning Chat keeps the
  * current draft in a ref for send/dictation, so typing doesn't rerender the
@@ -61,6 +125,8 @@ export function ChatSessionComposer({
 	nextProblem,
 	onNext,
 	pendingInput = false,
+	images = [],
+	onImagesChange,
 }: {
 	busy: boolean;
 	value: string;
@@ -77,10 +143,21 @@ export function ChatSessionComposer({
 	nextProblem?: boolean;
 	onNext?: () => void;
 	pendingInput?: boolean;
+	/** Pasted images waiting for the next send (owned by the chat). */
+	images?: readonly ImageContent[];
+	onImagesChange?: (images: ImageContent[]) => void;
 }) {
 	const [draft, setDraft] = useState(value);
 	useLayoutEffect(() => { setDraft(value); }, [revision, value]);
-	const canSend = sendAllowed && (draft.trim().length > 0 || dictationActive || pendingInput);
+	const canSend = sendAllowed && (draft.trim().length > 0 || images.length > 0 || dictationActive || pendingInput);
+	// Reads complete asynchronously; the ref keeps several pastes from
+	// overwriting each other's additions.
+	const imagesRef = useRef(images);
+	useLayoutEffect(() => { imagesRef.current = images; }, [images]);
+	const [imageNotice, setImageNotice] = useState("");
+	const skippedNotice = (skipped: number) => setImageNotice(skipped
+		? `${skipped} image${skipped > 1 ? "s" : ""} not added — PNG, JPEG, GIF or WebP, up to ${MAX_COMPOSER_IMAGES} per message and 15 MB in total.`
+		: "");
 	const applyDraft = useCallback((next: string) => {
 		setDraft(next);
 		onChange(next);
@@ -100,6 +177,17 @@ export function ChatSessionComposer({
 			placeholder={placeholder}
 			nextProblem={nextProblem}
 			onNext={onNext}
+			images={images}
+			imageNotice={imageNotice}
+			onPasteImages={onImagesChange ? ({ files, skipped }) => {
+				void Promise.all(files.map(fileToImage)).then((added) => {
+					const fit = fitComposerImages(imagesRef.current, added);
+					imagesRef.current = fit.images;
+					onImagesChange(fit.images);
+					skippedNotice(skipped + fit.skipped);
+				}, () => skippedNotice(files.length + skipped));
+			} : undefined}
+			onRemoveImage={onImagesChange ? (index) => { setImageNotice(""); onImagesChange(imagesRef.current.filter((_, i) => i !== index)); } : undefined}
 		/>
 	);
 }
@@ -119,6 +207,10 @@ export function Composer({
 	onNext,
 	defaultDropTarget = true,
 	fileInsertion = true,
+	images = [],
+	imageNotice,
+	onPasteImages,
+	onRemoveImage,
 }: {
 	busy: boolean;
 	value: string;
@@ -147,6 +239,11 @@ export function Composer({
 	/** Neutral plugin composers opt out without changing core defaults. */
 	defaultDropTarget?: boolean;
 	fileInsertion?: boolean;
+	images?: readonly ImageContent[];
+	imageNotice?: string;
+	/** Image files pasted into the input; absent = pasted images are ignored. */
+	onPasteImages?: (pasted: { files: File[]; skipped: number }) => void;
+	onRemoveImage?: (index: number) => void;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const act = () => {
@@ -158,6 +255,8 @@ export function Composer({
 	const ownInputRef = useRef<HTMLDivElement>(null);
 	const editorRef = inputRef ?? ownInputRef;
 	return (
+		<>
+		{onRemoveImage && <ComposerImages images={images} onRemove={onRemoveImage} notice={imageNotice} />}
 		<form
 			data-testid="composer"
 			className="flex items-end gap-1.5 p-1.5"
@@ -170,6 +269,10 @@ export function Composer({
 				ref={editorRef}
 				value={value}
 				onValueChange={onChange}
+				onPaste={onPasteImages ? (e) => {
+					const pasted = clipboardImageFiles(e.clipboardData);
+					if (pasted.files.length || pasted.skipped) onPasteImages(pasted);
+				} : undefined}
 				defaultDropTarget={defaultDropTarget}
 				fileInsertion={fileInsertion}
 				onKeyDown={(e) => {
@@ -238,5 +341,6 @@ export function Composer({
 					</button>
 				)}
 		</form>
+		</>
 	);
 }

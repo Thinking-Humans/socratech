@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AUTH_FILE, PATHS } from "../../config.ts";
+import { assertHostedAllows } from "../core/hosted.ts";
 import {
 	AcceleratorError,
 	KERNEL_READY,
@@ -361,6 +362,7 @@ function modalSpec(a: ModalAccelerator, journalId: string): KernelSpec {
 
 /** The process to spawn for `a` — provisioning a cloud machine first if it needs one. */
 export async function openTransport(a: Accelerator, journalId: string, onPhase: (p: string) => void, signal?: AbortSignal): Promise<KernelSpec> {
+	assertHostedAllows("accelerators", process.env);
 	if (a.kind === "ssh") return sshSpec(sshTarget(a), a.python, a.workdir, journalId, a.host);
 	if (a.kind === "runpod") return openRunPod(a, journalId, onPhase, signal);
 	return modalSpec(a, journalId);

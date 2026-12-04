@@ -21,6 +21,45 @@ const video = await import("../src/server/notebook-video.ts");
 const NOW = "2026-11-21T00:00:00.000Z";
 const cell = (id: string, role: "reflection" | "code" | "agent", source: string, extra: object = {}) => ({ id, role, source, publish: true, createdAt: NOW, updatedAt: NOW, ...extra });
 
+describe("notebook video quality gate", () => {
+	const finding = (severity: string, code: string, extra: object = {}) => ({ severity, code, message: `${code} message`, ...extra });
+	it("blocks on every warning and error, grouped by code, and ignores info", () => {
+		const report = {
+			ok: true,
+			lint: { findings: [] },
+			layout: {
+				findings: [
+					finding("info", "container_overflow"),
+					finding("warning", "container_overflow", { time: 28.55, selector: "#s2-G1-t math" }),
+					finding("warning", "container_overflow", { time: 28.55, selector: "#s2-H1-t math" }),
+					finding("warning", "container_overflow", { time: 47.5 }),
+				],
+			},
+			craft: { findings: [finding("warning", "first_frame_empty")] },
+			runtime: { findings: [finding("error", "script_error")] },
+		};
+		const issues = core.videoGateIssues(report);
+		assert.equal(issues.length, 3);
+		assert.match(issues.find((i) => i.includes("container_overflow"))!, /^warning container_overflow ×3 \(at 28\.55s, 47\.5s e\.g\. `#s2-G1-t math`\): container_overflow message$/);
+		assert.ok(issues.some((i) => i.startsWith("warning first_frame_empty ×1")));
+		assert.ok(issues.some((i) => i.startsWith("error script_error ×1")));
+	});
+	it("passes a clean report, and fails ok:false even without findings", () => {
+		assert.deepEqual(core.videoGateIssues({ ok: true, layout: { findings: [finding("info", "x")] } }), []);
+		assert.deepEqual(core.videoGateIssues({ ok: false }), ["hyperframes check reported ok: false"]);
+	});
+	it("the repair request lists every issue and asks for a re-render", () => {
+		const req = core.videoRepairRequest(["warning a ×1: x", "error b ×2: y"]);
+		assert.match(req, /^The app ran `npx --yes hyperframes check --json`/);
+		assert.match(req, /\n- warning a ×1: x\n- error b ×2: y$/);
+		assert.match(req, /re-render renders\/notebook\.mp4/);
+	});
+	it("the headless rules pin KaTeX to html output and forbid estimated captions", () => {
+		assert.match(core.NOTEBOOK_VIDEO_HEADLESS_RULES, /output: "html"/);
+		assert.match(core.NOTEBOOK_VIDEO_HEADLESS_RULES, /burn NO captions/);
+	});
+});
+
 describe("notebook video source", () => {
 	const journal = {
 		id: "jrnl_v",

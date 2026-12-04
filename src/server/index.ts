@@ -27,7 +27,7 @@ export * from "./scratchpad.ts";
 export * from "./notebook-learning.ts";
 export * from "./notebook-from-graph.ts";
 // The API gate, for the routes proxy.ts exempts (they enforce it in-handler).
-export { apiRequestRefusal } from "./desktop-access.ts";
+export { apiRequestRefusal, subscriptionRequestOrigin as publicRequestOrigin } from "./desktop-access.ts";
 export * from "./publish.ts";
 export * from "./model-text.ts";
 export * from "./brain.ts";
@@ -84,3 +84,5 @@ export { mcpToken, rotateMcpToken } from "./mcp-access.ts";
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
+export { uploadResponse } from "./uploads.ts";
+export { markNotebookOpened } from "./annotations.ts";

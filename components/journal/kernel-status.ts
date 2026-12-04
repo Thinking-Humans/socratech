@@ -8,9 +8,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { journalApi, type KernelView } from "@/components/journal/journal-api";
+import { useHosted } from "@/components/hosted";
 
 export function useKernelStatus(journalId: string | undefined, busy: boolean): { kernel: KernelView | null; refresh: () => Promise<void> } {
 	const [kernel, setKernel] = useState<KernelView | null>(null);
+	// Hosted (owner, 2026-12-04): no kernels, so nothing to poll.
+	const hosted = useHosted();
+	if (hosted) journalId = undefined;
 	const live = useRef(journalId);
 	live.current = journalId;
 	const refresh = useCallback(async () => {
